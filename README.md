@@ -1,110 +1,120 @@
-# CovertSwarm IIS Patch Check
+# CovertSwarm IIS Patch Check: internal pack
 
-**Version 2.1.0 | PowerShell | Host-based security update verification**
+Version 2.1.0. **Internal: for CovertSwarm consultants running host checks on client networks.** The client-facing pack is
+`CovertSwarm-IIS-Patch-Check-<version>.zip`.
 
-A defensive assessment toolkit for Windows administrators to check patch and configuration evidence for three Microsoft IIS vulnerabilities disclosed in December 2026. Developed by CovertSwarm to complement external exposure assessments. Identifying IIS externally does not establish whether a server is patched.
+Checks Windows servers for the fixes for three Microsoft IIS vulnerabilities from December 2026:
 
-> Validation status: the supplied release documentation records synthetic-inventory testing only. Live Windows collection and domain-based remote execution have not yet been validated. Test on a known-state lab server before production use.
+| CVE | Fixed by | How it's checked |
+|---|---|---|
+| CVE-2026-105519 (IIS path-equivalence access bypass, exploited) | Out-of-band Windows update, 10 Dec 2026 | Running Windows build (`CurrentBuild.UBR`) against Microsoft's fixed build, including hotpatches |
+| CVE-2026-142748 (NemesIIS) | .NET Framework update, 8 Dec 2026 | Every `System.Web.dll` file version, and the copy loaded by each running `w3wp.exe` |
+| CVE-2026-145705 (IIS2Bleed) | Windows update, 8 Dec 2026 | Running Windows build against Microsoft's fixed build |
 
-## Coverage
+## Contents
 
-| Vulnerability | Assessment method |
-|---|---|
-| [CVE-2026-105519](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519) | Running Windows build against applicable fixed build, including supported hotpatch mappings |
-| [CVE-2026-142748 (NemesIIS)](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748) | System.Web.dll versions on disk and loaded by IIS worker processes |
-| [CVE-2026-145705 (IIS2Bleed)](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705) | Running Windows build and relevant configuration evidence |
+| File | Purpose | Writes |
+|---|---|---|
+| `iis_patch_check.ps1` | The check. Runs on one server, read-only | Only the `-OutputFile` you name |
+| `Invoke-IisPatchCheckRemote.ps1` | Runs the check on a list of servers over PowerShell remoting (WinRM) | A temporary copy of the script and its result on each server, deleted straight after; results locally |
+| `Get-IisPatchCheckSummary.ps1` | One table (and optional CSV) across all result files, worst first | Only the `-CsvPath` you name |
 
-The checks distinguish installed fixes from evidence that a fix is active. They do not exploit vulnerabilities or establish whether compromise has occurred.
+All three run on Windows PowerShell 5.1 or PowerShell 7. No modules or internet access needed. The summary script also runs
+on macOS and Linux with PowerShell 7.
 
-## Files
+## Before you start
 
-| File | Purpose |
-|---|---|
-| `iis_patch_check.ps1` | Local, read-only assessment with JSON output |
-| `Invoke-IisPatchCheckRemote.ps1` | Optional client-pack helper for checking named servers using existing PowerShell remoting |
+- Written authorisation from the client that covers running scripts on the named servers, and the account to use.
+- An account that is a local administrator on the servers. Without it, results can be `UNKNOWN`.
+- For remote runs: WinRM reachable on the servers (TCP 5985/5986; enabled by default on Windows Server).
+- Tell the client's SOC: PowerShell logging or EDR will see a script reading the registry, files, processes and IIS
+  configuration.
+- Unblock the scripts once after copying the pack to a Windows machine:
 
-## Requirements
+  ```powershell
+  Unblock-File .\*.ps1
+  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force   # this window only
+  ```
 
-- Windows Server 2016, 2019, 2022 or 2025; Windows 10/11 mappings are also included. Unsupported or unmapped systems may produce incomplete results.
-- 64-bit Windows PowerShell 5.1 or PowerShell 7.
-- An approved local administrator account for complete collection.
-- For remote assessment, existing authorised WinRM connectivity and appropriate credentials.
-- Follow your organisation's change management, script-signing and endpoint security policies. The scripts are unsigned in this release. Obtain approval or a signed release where required; do not disable security controls.
+## One server (logged on locally)
 
-## Usage
-
-Download the approved release package and verify its integrity before execution. Run only on systems you own or are authorised to assess. Notify your security operations team where appropriate.
-
-### Local assessment
-
-From an approved elevated 64-bit PowerShell session, in the directory containing the script:
-
-```powershell
-.\iis_patch_check.ps1 -OutputFile "$env:COMPUTERNAME.json" -Customer 'Example Organisation'
-```
-
-Optional: use `-AssetUrl` to associate a known application URL with the host result. Assess every relevant node, including servers behind load balancers.
-
-### Remote assessment
-
-The optional helper allows administrators to run the same check centrally against named servers over existing PowerShell remoting. Place the approved server names in `servers.txt`, one per line, and run from an authorised administrative workstation:
+Open **Windows PowerShell** with **Run as administrator** (not "(x86)"):
 
 ```powershell
-.\Invoke-IisPatchCheckRemote.ps1 -ServerListFile .\servers.txt -Customer 'Example Organisation' -OutputFolder .\results
+.\iis_patch_check.ps1 -OutputFile "$env:COMPUTERNAME.json" -Customer 'Client Ltd' -AssetUrl 'https://portal.client.example/'
 ```
 
-The helper saves per-server JSON locally and reports connection failures. A failed connection is not a clean result; arrange an individual check. The helper temporarily copies files to remote servers and is designed to remove them afterwards. The local assessment itself does not initiate external network connections.
+`-AssetUrl` is optional; add it if you'll combine results with an external scan in `iis_report.py`.
 
-## Understanding results
+## Many servers (from one admin workstation)
 
-| Per-CVE verdict | Interpretation |
+Put the server names in `servers.txt`, one per line (`#` comments allowed), then:
+
+```powershell
+.\Invoke-IisPatchCheckRemote.ps1 -ServerListFile .\servers.txt -Customer 'Client Ltd' -OutputFolder .\results
+# or: -ComputerName WEB01,WEB02   and/or   -Credential (Get-Credential)
+```
+
+Prints one line per server with its overall status, saves `results\<server>.json`, and lists servers it couldn't reach,
+with the error. Check those individually. Common causes: WinRM blocked by a firewall, the account isn't an administrator on
+the server, or a non-domain machine that needs `-Credential` and a TrustedHosts entry.
+
+## Summary
+
+```powershell
+.\Get-IisPatchCheckSummary.ps1 -Path .\results -CsvPath .\summary.csv -Detail
+```
+
+```
+Server   Overall              CVE_2026_105519      NemesIIS                IIS2Bleed        UpdatesNeeded
+------   -------              ---------------      --------                ---------        -------------
+WEB01    ACTION_REQUIRED      VULNERABLE_UNPATCHED PATCHED_VERIFIED        PATCHED_VERIFIED KB5143584
+APP19    RESTART_REQUIRED     PATCHED_VERIFIED     PATCHED_PENDING_RESTART PATCHED_VERIFIED KB5137289 KB5137290
+WEB02    ALL_PATCHED_OR_NOT_APPLICABLE ...
+```
+
+`-Detail` adds the reasons and the expected updates for each result that isn't patched. The CSV has one row per server:
+server, FQDN, customer, OS and build, overall status, the three verdicts, updates needed, whether it ran elevated, when it
+ran, script version and file name.
+
+Results from script 2.0.0 show `NOT_CHECKED` for NemesIIS and IIS2Bleed (that version checked only CVE-2026-105519).
+1.0.0 files are skipped.
+
+## Results
+
+| Verdict (per CVE) | Meaning |
 |---|---|
-| `PATCHED_VERIFIED` | Evidence indicates fix installed and active |
-| `PATCHED_PENDING_RESTART` | Fix present but restart or application-pool recycling is required |
-| `VULNERABLE_UNPATCHED` | Required fix missing |
-| `NOT_APPLICABLE_VERIFIED` | Evidence indicates affected component is absent or not applicable |
-| `NO_VENDOR_FIX_AVAILABLE` | Affected platform without a mapped vendor fix; review vendor guidance |
-| `UNKNOWN` | Insufficient or conflicting evidence; do not treat as safe |
+| `PATCHED_VERIFIED` | Fix installed and active |
+| `PATCHED_PENDING_RESTART` | Fix installed, not active until a restart (NemesIIS: until the IIS app pools are recycled) |
+| `VULNERABLE_UNPATCHED` | Fix missing |
+| `NOT_APPLICABLE_VERIFIED` | Component not present (IIS not installed; HTTP/2 not in HTTP.sys on pre-2016 builds) |
+| `NO_VENDOR_FIX_AVAILABLE` | NemesIIS on Server 2012 / 2012 R2: affected, no Microsoft update |
+| `UNKNOWN` | Not enough evidence (not elevated, 32-bit PowerShell, unlisted Windows version, contradictory servicing state). Never treat as safe |
 
-| Overall status | Exit code |
-|---|---:|
+| Overall | Exit code |
+|---|---|
 | `ALL_PATCHED_OR_NOT_APPLICABLE` | 0 |
-| `ACTION_REQUIRED` | 1 |
+| `ACTION_REQUIRED` (vulnerable or no vendor fix) | 1 |
 | `RESTART_REQUIRED` | 2 |
-| `INCOMPLETE_EVIDENCE` | 3 |
+| `INCOMPLETE_EVIDENCE` (any unknown) | 3 |
 
-Review individual CVE verdicts and limitations, not only the overall status. Apply relevant vendor guidance and retest after approved remediation.
+Each JSON file contains `overall`, one entry per CVE under `assessments` (`verdict`, `confidence`, `reasons`,
+`expected_kbs`, `evidence`, `exposure`, `limitations`) and the raw `inventory` the verdicts were derived from. It holds no
+`web.config` contents, keys, connection strings or identities; configuration conditions are yes/no only.
 
-## Data handling and safety
+To re-evaluate a saved result (any OS with PowerShell 7): `.\iis_patch_check.ps1 -InventoryFile .\results\WEB01.json`.
 
-The local script is designed to read registry, update, file, process and IIS configuration evidence without installing updates, changing settings, restarting services or collecting configuration file contents or secrets. It writes the named JSON output. Remote execution additionally uses WinRM and temporary files. PowerShell logging and endpoint detection tooling may record these activities.
+## Handling
 
-JSON results include server names, builds, patch levels, IIS site and application names, evidence and collection warnings. Treat results as confidential. Do not upload customer results to GitHub issues or public repositories. Share through an agreed secure channel.
-
-## Integrity verification
-
-```powershell
-Get-FileHash .\iis_patch_check.ps1 -Algorithm SHA256
-Get-FileHash .\Invoke-IisPatchCheckRemote.ps1 -Algorithm SHA256
-```
-
-SHA-256 hashes of the supplied v2.1.0 archive files:
-
-| File | SHA-256 |
-|---|---|
-| `iis_patch_check.ps1` | `7ff103fa2108547926da1312ab6900b9a3ab503e3847154955608e54fb1d4a17` |
-| `Invoke-IisPatchCheckRemote.ps1` | `803dd9ed98b35375aae77288faa5da0d242d8e881b6b75736da600c3e08e75f6` |
-
-Regenerate these hashes when scripts change or are signed.
+- Result files contain client server names, patch levels and IIS site names: store them with the engagement data, not in git.
+- After a remote run nothing is left on the servers. After a local run, delete the script and JSON from the server.
+- Exchange Online, SharePoint Online and other Microsoft-hosted services aren't the client's servers: don't run the check
+  against them and don't report them.
 
 ## Limitations
 
-- Embedded Microsoft fix mappings are a snapshot from 8–11 December 2026; check current vendor guidance before relying on results.
-- Synthetic test coverage is not a substitute for live Windows or domain testing.
-- Missing privileges, unsupported platforms and incomplete evidence can prevent reliable classification.
-- This is a patch and configuration assessment, not a compromise investigation or guarantee of exploitability.
-- Do not run against Microsoft-hosted services or other systems outside your administrative authority.
-
-## Support and licensing
-
-Contact your CovertSwarm engagement lead for assistance. Report issues privately with sanitised diagnostic information. Distribution and licensing terms must be confirmed by CovertSwarm before public release.
+- Live collection has not yet been tested on Windows (tests ran on synthetic inventories with PowerShell 7). Do a first
+  run on a lab server you know the patch state of.
+- `Invoke-IisPatchCheckRemote.ps1` has not been tested against a real domain.
+- The scripts are unsigned. Clients that enforce `AllSigned`, AppLocker or WDAC need a signed copy or a hash rule.
+- Microsoft's fix data is a snapshot (8–11 December 2026). Check for re-released or new KBs before relying on old results.
